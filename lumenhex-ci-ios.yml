@@ -1,0 +1,144 @@
+name: iOS build and upload
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+    paths:
+      - .github/workflows/ios.yml
+
+jobs:
+  build:
+    name: iOS signed build and upload
+    runs-on: xcode-27
+    timeout-minutes: 60
+    env:
+      XCODE_PROJECT: iosApp/iosApp.xcodeproj
+      XCODE_SCHEME: iosApp
+      BUNDLE_ID: com.bureaubarcade.lumenhex
+      DEVELOPMENT_TEAM: 6EPQT4V375
+      APP_STORE_CONNECT_ISSUER_ID: "69a6de8e-f07d-47e3-e053-5b8c7c11a4d1"
+      APP_STORE_CONNECT_KEY_IDENTIFIER: "36R4JL3W8B"
+      APP_STORE_CONNECT_PRIVATE_KEY: ${{ secrets.ASC_PRIVATE_KEY }}
+      CERTIFICATE_PRIVATE_KEY: ${{ secrets.CERT_PRIVATE_KEY }}
+    steps:
+      - name: Checkout private source
+        uses: actions/checkout@v4
+        with:
+          repository: byjameson/lumenhex-ios
+          ref: main
+          token: ${{ secrets.SOURCE_TOKEN }}
+
+      - name: Set up Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Select latest Xcode (iOS 26 SDK required by App Store)
+        run: |
+          XCODE_PATH=$(ls -d /Applications/Xcode_*.app 2>/dev/null | sort -V | tail -1)
+          if [ -n "$XCODE_PATH" ]; then
+            echo "Selecting $XCODE_PATH"
+            sudo xcode-select -s "$XCODE_PATH/Contents/Developer"
+          fi
+          xcodebuild -version
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Install Codemagic CLI tools
+        run: |
+          python3 -m pip install --break-system-packages codemagic-cli-tools
+          SCRIPTS_DIR=$(python3 -c 'import sysconfig; print(sysconfig.get_path("scripts"))')
+          echo "$SCRIPTS_DIR" >> "$GITHUB_PATH"
+          export PATH="$SCRIPTS_DIR:$PATH"
+          app-store-connect --version || app-store-connect --help | head -5
+
+      - name: Shared engine tests (JVM)
+        run: |
+          java -version
+          chmod +x gradlew
+          ./gradlew :composeApp:jvmTest --no-daemon --stacktrace
+
+      - name: Generate Xcode project
+        working-directory: iosApp
+        run: xcodegen generate
+
+      - name: Fetch signing files
+        run: |
+          keychain initialize
+          app-store-connect fetch-signing-files "$BUNDLE_ID" --type IOS_APP_STORE --create
+
+      - name: Set up code signing from fetched profiles
+        run: xcode-project use-profiles --project "$XCODE_PROJECT"
+
+      - name: Diagnose and import signing identity
+        run: |
+          echo "=== identities (default search) ==="
+          security find-identity -v -p codesigning || true
+          echo "adding certificates via keychain tool"
+          keychain add-certificates
+          echo "=== identities after import ==="
+          security find-identity -v -p codesigning || true
+
+      - name: Compile iOS framework (full log)
+        run: |
+          chmod +x gradlew
+          mkdir -p build
+          set +e
+          ./gradlew :composeApp:linkReleaseFrameworkIosArm64 --no-daemon --console=plain > /tmp/kotlin-ios.log 2>&1
+          CODE=$?
+          echo "linkReleaseFrameworkIosArm64 exit=$CODE"
+          grep -E "^(e:|w:.*error|FAILURE|BUILD)" /tmp/kotlin-ios.log | head -40 || true
+          tail -40 /tmp/kotlin-ios.log
+          cp /tmp/kotlin-ios.log build/kotlin-ios.log || true
+          exit $CODE
+
+      - name: Bump build number
+        run: |
+          BUILD_NUMBER=$(date +%Y%m%d%H%M)
+          echo "BUILD_NUMBER=$BUILD_NUMBER"
+          perl -pi -e "s/CURRENT_PROJECT_VERSION = [0-9]+;/CURRENT_PROJECT_VERSION = $BUILD_NUMBER;/g" iosApp/iosApp.xcodeproj/project.pbxproj
+          grep -m2 CURRENT_PROJECT_VERSION iosApp/iosApp.xcodeproj/project.pbxproj
+
+      - name: Build IPA (archive + export)
+        run: |
+          chmod +x gradlew
+          set +e
+          xcode-project build-ipa \
+            --project "$XCODE_PROJECT" \
+            --scheme "$XCODE_SCHEME" \
+            --archive-directory build \
+            --ipa-directory build/ipa > /tmp/ipa-build.log 2>&1
+          CODE=$?
+          echo "build-ipa exit=$CODE"
+          tail -40 /tmp/ipa-build.log
+          cp /tmp/ipa-build.log build/ipa-build.log || true
+          exit $CODE
+
+      - name: Publish to App Store Connect
+        run: |
+          echo "=== IPA files ==="
+          ls -laR build/ipa || true
+          echo "=== publishing ==="
+          set +e
+          app-store-connect publish --path build/ipa/*.ipa > /tmp/pub.log 2>&1
+          CODE=$?
+          echo "publish exit=$CODE"
+          tail -80 /tmp/pub.log
+          cp /tmp/pub.log build/publish.log || true
+          exit $CODE
+
+      - name: Upload build artifacts and logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: lumenhex-ios-build
+          path: |
+            build/kotlin-ios.log
+            build/ipa-build.log
+            build/publish.log
+            build/ipa/*.ipa
+          if-no-files-found: warn
