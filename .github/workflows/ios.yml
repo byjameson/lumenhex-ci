@@ -16,7 +16,7 @@ jobs:
     env:
       XCODE_PROJECT: iosApp/iosApp.xcodeproj
       XCODE_SCHEME: iosApp
-      BUNDLE_ID: com.bureaubarcade.lumenhex
+      BUNDLE_ID: com.bureaubarcade.lumentrails
       DEVELOPMENT_TEAM: 6EPQT4V375
       APP_STORE_CONNECT_ISSUER_ID: "69a6de8e-f07d-47e3-e053-5b8c7c11a4d1"
       APP_STORE_CONNECT_KEY_IDENTIFIER: "36R4JL3W8B"
@@ -26,7 +26,7 @@ jobs:
       - name: Checkout private source
         uses: actions/checkout@v4
         with:
-          repository: byjameson/lumenhex-ios
+          repository: byjameson/lumentrails-ios
           ref: main
           token: ${{ secrets.SOURCE_TOKEN }}
 
@@ -135,7 +135,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: lumenhex-ios-build
+          name: lumentrails-ios-build
           path: |
             build/kotlin-ios.log
             build/ipa-build.log
